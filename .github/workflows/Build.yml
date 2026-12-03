@@ -1,0 +1,84 @@
+name: Build Android (Jelly Galaxy)
+
+# Repo kokune sadece bu dosya (.github/workflows/build.yml) ve proje zip'i konur.
+# Zip'i yuklemek/guncellemek derlemeyi baslatir. Birden fazla zip varsa en son commit'lenen kullanilir.
+# Proje dogrudan repo kokundeyse (pubspec.yaml kokte) zip aranmaz.
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Projeyi bul / zip'ten ac
+        id: src
+        run: |
+          set -e
+          if [ -f pubspec.yaml ]; then
+            DIR="$GITHUB_WORKSPACE"
+          else
+            ZIP=$(git log --diff-filter=AM --name-only --format= -- '*.zip' | grep -v '^$' | head -n1 || true)
+            if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
+              ZIP=$(ls -t *.zip 2>/dev/null | head -n1 || true)
+            fi
+            if [ -z "$ZIP" ]; then
+              echo "Repo kokunde proje zip'i bulunamadi." >&2
+              exit 1
+            fi
+            echo "Kullanilan zip: $ZIP"
+            mkdir -p "$RUNNER_TEMP/src"
+            unzip -q -o "$ZIP" -d "$RUNNER_TEMP/src"
+            PUB=$(find "$RUNNER_TEMP/src" -name pubspec.yaml -not -path '*/.*' | awk '{print length, $0}' | sort -n | head -n1 | cut -d' ' -f2-)
+            if [ -z "$PUB" ]; then
+              echo "Zip icinde pubspec.yaml yok." >&2
+              exit 1
+            fi
+            DIR=$(dirname "$PUB")
+          fi
+          echo "Proje klasoru: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+
+      - name: Bagimliliklari indir
+        working-directory: ${{ steps.src.outputs.dir }}
+        run: flutter pub get
+
+      - name: Debug APK
+        working-directory: ${{ steps.src.outputs.dir }}
+        run: flutter build apk --debug
+
+      - name: Imzasiz release AAB
+        working-directory: ${{ steps.src.outputs.dir }}
+        run: flutter build appbundle --release
+
+      - name: Ciktilari topla
+        run: |
+          set -e
+          D="${{ steps.src.outputs.dir }}"
+          mkdir -p out
+          cp "$D/build/app/outputs/flutter-apk/app-debug.apk" out/jelly_galaxy-debug.apk
+          cp "$D/build/app/outputs/bundle/release/app-release.aab" out/jelly_galaxy-release-unsigned.aab
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jelly-galaxy-android
+          path: out/*
+          if-no-files-found: error
+          
